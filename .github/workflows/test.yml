@@ -1,0 +1,83 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck --severity=warning homeport
+      - run: docker build -t homeport server
+      - name: Start it the way compose.yaml does
+        run: |
+          docker run -d --name homeport --read-only --tmpfs /tmp --tmpfs /data:uid=1000,gid=1000 \
+            --cap-drop ALL --security-opt no-new-privileges:true -p 127.0.0.1:3000:3000 homeport
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/api/health
+          curl --fail --silent --show-error --output /dev/null http://127.0.0.1:3000/login
+      - if: failure()
+        run: docker logs homeport
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter:
+          - 3.41.4 # the oldest one that pubspec.yaml allows
+          - 3.50.4 # a recent one: raise it now and then
+    defaults:
+      run:
+        working-directory: packages/homeport_updater
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ matrix.flutter }}
+          cache: true
+      - run: flutter pub get
+      # Newer versions only mention that the example's material.dart is moving.
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      # The Kotlin code has no tests of its own; this at least compiles it, in
+      # a new app that follows docs/add-an-app.md.
+      - name: Build a new app with the package
+        run: |
+          flutter create --platforms android --org com.example -t app "$RUNNER_TEMP/fresh"
+          cd "$RUNNER_TEMP/fresh"
+          flutter pub add homeport_updater --path "$GITHUB_WORKSPACE/packages/homeport_updater"
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 26/' android/app/build.gradle.kts
+          flutter build apk --debug

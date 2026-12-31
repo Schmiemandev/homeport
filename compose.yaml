@@ -1,0 +1,30 @@
+services:
+  web:
+    build: ./server
+    restart: unless-stopped
+    environment:
+      HOMEPORT_URL: https://${HOMEPORT_DOMAIN:?Run ./homeport setup first}
+      HOMEPORT_MAX_APK_MB: ${HOMEPORT_MAX_APK_MB:-500}
+      HOMEPORT_GOOGLE_API_KEY: ${HOMEPORT_GOOGLE_API_KEY:-}
+      TZ: ${TZ:-Europe/Amsterdam}
+    volumes:
+      - ./data:/data
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      web: { condition: service_healthy }
+    environment:
+      HOMEPORT_DOMAIN: ${HOMEPORT_DOMAIN}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  caddy-data:

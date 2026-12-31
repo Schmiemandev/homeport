@@ -1,0 +1,8 @@
+.env
+/data/
+/backups/
+.DS_Store
+.idea/
+*.iml
+/compose.override.yaml
+/.update-unfinished

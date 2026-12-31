@@ -1,0 +1,27 @@
+name: homeport_updater
+description: Lets a Flutter app outside the Play Store update itself from your own homeport server.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.11.0
+  flutter: ">=3.41.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+executables:
+  release:
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.schmiemandev.homeport_updater
+        pluginClass: HomeportUpdaterPlugin

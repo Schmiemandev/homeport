@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Runs homeport on a server.
+#
+#   ./homeport setup     first time: address, build, start, password
+#   ./homeport admin     set a new password and authenticator code
+#   ./homeport update    get the newest release of homeport and restart
+#   ./homeport backup    save everything to backups/ (stops for a moment, keeps the newest)
+#   ./homeport restore FILE   put a backup back
+#   ./homeport status    is it running?
+#   ./homeport logs      what the server says (Ctrl+C stops)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# The user inside the container (node) must be able to write the data folder.
+# Nobody else on this server may look in it: the authenticator secret is there.
+prepare_data() {
+  mkdir -p data
+  docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --entrypoint sh web -c 'chmod 700 /data && chown -R node:node /data' </dev/null
+}
+
+need_setup() {
+  [ -f .env ] || { echo "Run ./homeport setup first." >&2; exit 1; }
+}
+
+case "${1:-}" in
+  setup)
+    if [ ! -f .env ]; then
+      read -rp "The address for homeport (such as updates.example.com): " domain
+      [[ "$domain" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || { echo "Give only the name, without https://." >&2; exit 1; }
+      (umask 077 && sed "s/^HOMEPORT_DOMAIN=.*/HOMEPORT_DOMAIN=$domain/" .env.example >.env)
+    fi
+    docker compose build
+    prepare_data
+    docker compose run --rm --no-deps web node scripts/admin.ts
+    docker compose up -d
+    echo "homeport is starting on https://$(sed -n 's/^HOMEPORT_DOMAIN=//p' .env)"
+    ;;
+  admin)
+    need_setup
+    docker compose run --rm --no-deps web node scripts/admin.ts
+    ;;
+  update)
+    need_setup
+    git fetch --quiet --tags origin
+    # Only finished releases (v1.2.3), not whatever is on the main branch.
+    release="$(git tag --list 'v*' --sort=version:refname | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | tail -n 1)"
+    [ -n "$release" ] || { echo "homeport has no releases yet." >&2; exit 1; }
+    if git merge-base --is-ancestor "$release" HEAD; then
+      if [ ! -e .update-unfinished ]; then
+        echo "This is already $release or newer."
+        exit 0
+      fi
+      echo "The last update didn't finish. Going on with it."
+    else
+      "$0" backup
+      # Stays until the new version runs, so an update that fails halfway can be tried again.
+      touch .update-unfinished
+      git -c advice.detachedHead=false checkout "$release"
+    fi
+    # Goes on in the new version of this script, which may have changed.
+    exec ./homeport after-update
+    ;;
+  after-update)
+    docker compose build --pull
+    docker compose pull --ignore-buildable
+    prepare_data
+    # Recreated, so Caddy also sees a changed Caddyfile.
+    docker compose up -d --force-recreate
+    rm -f .update-unfinished
+    ;;
+  backup)
+    need_setup
+    mkdir -p backups && chmod 700 backups
+    file="backups/homeport-$(date +%Y%m%d-%H%M%S).tar"
+    was_running="$(docker compose ps -q --status running web)"
+    # Stopped, so the database and the APKs belong together.
+    [ -z "$was_running" ] || docker compose stop web
+    trap '[ -z "$was_running" ] || docker compose start web' EXIT
+    docker compose run --rm --no-deps -T --user root --cap-add DAC_OVERRIDE --entrypoint tar web -C /data -cf - . >"$file.part" </dev/null
+    mv "$file.part" "$file"
+    # Only the newest ones stay. Done last, so a failed backup removes nothing.
+    ls -1 backups/homeport-*.tar | sort -r | tail -n "+$((${HOMEPORT_BACKUPS:-1} + 1))" | xargs -r rm --
+    echo "Saved $file"
+    ;;
+  restore)
+    need_setup
+    file="${2:?Which file? ./homeport restore backups/....tar}"
+    tar -tf "$file" ./homeport.db >/dev/null || { echo "This isn't a homeport backup." >&2; exit 1; }
+    docker compose stop web
+    if [ -d data ]; then
+      mv data "data.before-restore-$(date +%Y%m%d-%H%M%S)"
+      echo "The data from before is kept in data.before-restore-..."
+    fi
+    mkdir -m 700 data
+    docker compose run --rm --no-deps -T --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+      --entrypoint tar web -C /data -xf - <"$file"
+    prepare_data
+    docker compose up -d
+    ;;
+  status) need_setup; docker compose ps ;;
+  logs) need_setup; docker compose logs -f --tail 100 ;;
+  *) sed -n '2,11p' "$0"; exit 1 ;;
+esac

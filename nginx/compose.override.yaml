@@ -1,0 +1,7 @@
+# For a server that already runs Nginx: homeport's own Caddy is off, and
+# homeport only listens on the server itself. Copy this next to compose.yaml.
+services:
+  web:
+    ports: ["127.0.0.1:3900:3000"]
+  caddy:
+    profiles: ["off"]
